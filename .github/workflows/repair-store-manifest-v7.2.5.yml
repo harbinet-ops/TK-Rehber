@@ -1,0 +1,93 @@
+name: One-time TK Rehber Store manifest repair
+on:
+  push:
+    branches: [repair-store-manifest-v7.2.5]
+    paths: ['.github/workflows/repair-store-manifest-v7.2.5.yml']
+permissions:
+  contents: write
+concurrency:
+  group: repair-rehber-store-v7.2.5
+  cancel-in-progress: false
+jobs:
+  repair:
+    if: github.repository == 'harbinet-ops/TK-Rehber'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify original release and signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/rehber-store"
+          mkdir -p "$W/original" "$W/new" "$W/check"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$W/before.json"
+          gh release download v7.2.5 --repo "$GITHUB_REPOSITORY" --pattern 'TKRehber_7.2.5.apk' --pattern 'update.json' --dir "$W/original"
+          BT="$(dirname "$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)")"
+          python3 - "$W" "$BT" <<'PY'
+          import hashlib,json,pathlib,re,subprocess,sys
+          w,bt=map(pathlib.Path,sys.argv[1:])
+          release=json.loads((w/"before.json").read_text())
+          assert release["id"]==496125647 and release["tag_name"]=="v7.2.5" and not release["draft"] and not release["prerelease"]
+          assets={a["name"]:a for a in release["assets"]}
+          assert set(assets)=={"TKRehber_7.2.5.apk","update.json"}
+          assert assets["TKRehber_7.2.5.apk"]["id"]==934571488 and assets["update.json"]["id"]==934572061
+          def checked(name):
+              p=w/"original"/name
+              data=p.read_bytes()
+              assert len(data)==assets[name]["size"] and "sha256:"+hashlib.sha256(data).hexdigest()==assets[name]["digest"],name
+              return data
+          old=json.loads(checked("update.json"))
+          apk=w/"original"/"TKRehber_7.2.5.apk"
+          data=checked(apk.name)
+          sha=hashlib.sha256(data).hexdigest()
+          assert sha=="064f545e2129b6bd8b18273cf9ef304810e2c476e15ce0f75be7e8de7e346599"
+          assert old["schema"]==1 and old["version"]=="7.2.5" and old["version_code"]==136
+          assert old["main"]["size"]==len(data) and old["main"]["sha256"].lower()==sha
+          cert="dc5438089cdda9b1fa09d744c66b51761c11449bb493b0966ec7bd8a27e41c5a"
+          v=subprocess.check_output([str(bt/"apksigner"),"verify","--print-certs",str(apk)],text=True)
+          assert {c.lower() for c in re.findall(r"certificate SHA-256 digest:\s*([a-fA-F0-9]{64})(?:\s|$)",v)}=={cert}
+          badge=subprocess.check_output([str(bt/"aapt"),"dump","badging",str(apk)],text=True)
+          assert "package: name='com.example.tkrehber' versionCode='136' versionName='7.2.5'" in badge and "application-debuggable" not in badge
+          sdk=int(re.search(r"sdkVersion:'(\d+)'",badge).group(1))
+          assert sdk==26
+          old.update({"packageName":"com.example.tkrehber","versionCode":136,"versionName":"7.2.5","published":True,
+                      "apkUrl":assets[apk.name]["browser_download_url"],"sizeBytes":len(data),"sha256":sha,
+                      "signingCertificateSha256":cert,"minSdk":sdk})
+          (w/"new"/"update.json").write_text(json.dumps(old,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+          print("Existing APK package, build, size, SHA-256 and known stable signing certificate verified; legacy updater schema retained.")
+          PY
+      - name: Replace only the existing release manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/rehber-store"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$W/now.json"
+          python3 - "$W" <<'PY'
+          import json,pathlib,sys
+          w=pathlib.Path(sys.argv[1]); b=json.loads((w/"before.json").read_text()); n=json.loads((w/"now.json").read_text())
+          def identity(r):return (r["id"],r["tag_name"],r["draft"],r["prerelease"],sorted((a["id"],a["name"],a["size"],a["digest"]) for a in r["assets"]))
+          assert identity(b)==identity(n),"Release changed concurrently; abort."
+          PY
+          if ! gh release upload v7.2.5 "$W/new/update.json" --repo "$GITHUB_REPOSITORY" --clobber; then
+            gh release upload v7.2.5 "$W/original/update.json" --repo "$GITHUB_REPOSITORY" --clobber
+            exit 1
+          fi
+          gh release download v7.2.5 --repo "$GITHUB_REPOSITORY" --pattern update.json --dir "$W/check"
+          cmp "$W/new/update.json" "$W/check/update.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$W/after.json"
+          python3 - "$W" <<'PY'
+          import hashlib,json,pathlib,sys
+          w=pathlib.Path(sys.argv[1]);b=json.loads((w/"before.json").read_text());a=json.loads((w/"after.json").read_text())
+          assert a["id"]==b["id"] and a["tag_name"]==b["tag_name"] and not a["draft"] and not a["prerelease"]
+          def apks(r):return sorted((x["id"],x["name"],x["size"],x["digest"]) for x in r["assets"] if x["name"].endswith(".apk"))
+          assert apks(a)==apks(b),"Original APK asset changed."
+          u=next(x for x in a["assets"] if x["name"]=="update.json")
+          assert u["digest"]=="sha256:"+hashlib.sha256((w/"new"/"update.json").read_bytes()).hexdigest()
+          print("Original release and APK unchanged; verified replacement update.json.")
+          PY
+          curl --fail --silent --show-error --location --retry 4 --retry-delay 2 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/update.json" -o "$W/check/public.json"
+          cmp "$W/new/update.json" "$W/check/public.json"
+          echo "Public latest update.json verified; TK Store can parse the APK download record."
