@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": "7.3.2",
+  "version_code": 143,
+  "notes": "TK Rehber surum guncellemesi.",
+  "main": {
+    "size": 30977232,
+    "sha256": "b57d6e79183b8c4151e917db11efb11245385c8be6add856d87dbe53db770152"
+  },
+  "packageName": "com.example.tkrehber",
+  "versionName": "7.3.2",
+  "versionCode": 143,
+  "apkUrl": "https://github.com/harbinet-ops/TK-Rehber/releases/download/v7.3.2/TKRehber_7.3.2.apk",
+  "sizeBytes": 30977232,
+  "sha256": "b57d6e79183b8c4151e917db11efb11245385c8be6add856d87dbe53db770152",
+  "signingCertificateSha256": "dc5438089cdda9b1fa09d744c66b51761c11449bb493b0966ec7bd8a27e41c5a",
+  "minSdk": 26
+}

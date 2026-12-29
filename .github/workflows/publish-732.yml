@@ -1,0 +1,163 @@
+name: TK Rehber 7.3.2 - onayli resmi yayin
+on:
+  push:
+    branches: [release-staging/7.3.2]
+    paths: ['.github/workflows/publish-732.yml']
+permissions:
+  contents: write
+concurrency:
+  group: tk-rehber-release-732
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'harbinet-ops/TK-Rehber' && github.ref == 'refs/heads/release-staging/7.3.2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify exact signed APK and update manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cat release_chunks/*.bin > dist/TKRehber_7.3.2.apk
+          cp release_chunks/update.json dist/update.json
+          python3 - <<'PY'
+          import pathlib,json,hashlib
+          p=pathlib.Path('dist/TKRehber_7.3.2.apk')
+          m=json.loads(pathlib.Path('dist/update.json').read_text())
+          assert m['version']=='7.3.2' and m['version_code']==143
+          assert m['packageName']=='com.example.tkrehber'
+          assert m['signingCertificateSha256']=='dc5438089cdda9b1fa09d744c66b51761c11449bb493b0966ec7bd8a27e41c5a'
+          assert m['main']=={'size':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}
+          assert m['apkUrl']=='https://github.com/harbinet-ops/TK-Rehber/releases/download/v7.3.2/TKRehber_7.3.2.apk'
+          PY
+      - name: Publish verified release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$current" == "v7.3.1" ]]
+          if gh release view v7.3.2 >/dev/null 2>&1; then echo "Release already exists; refusing overwrite"; exit 1; fi
+          gh release create v7.3.2 dist/TKRehber_7.3.2.apk dist/update.json --target fff7d3c604a16ac932553a2b0584453d13925540 --draft --title "TK Rehber 7.3.2" --notes "Tuş takımı ve son aramalarda ücretsiz çevrimdışı işletme adı tanıma. Ayrı işletme araması, açma/kapatma ayarı; kişisel rehber, favoriler ve yedekler korunur. APK boyutu azaltıldı."
+          gh release view v7.3.2 --json assets,isDraft > "$RUNNER_TEMP/draft.json"
+          python3 - <<'PY'
+          import json, pathlib, os
+          r=json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'draft.json').read_text())
+          assert r['isDraft']
+          assets={a['name']:a['size'] for a in r['assets']}
+          assert assets=={p.name:p.stat().st_size for p in pathlib.Path('dist').iterdir()}
+          PY
+          gh release edit v7.3.2 --draft=false --latest
+          for attempt in 1 2 3 4 5; do
+            gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/published-release.json"
+            if [[ "$(jq -r .tag_name "$RUNNER_TEMP/published-release.json")" == "v7.3.2" ]]; then break; fi
+            sleep 3
+          done
+          python3 - <<'PY'
+          import json, pathlib, os
+          r=json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'published-release.json').read_text())
+          assert r['tag_name']=='v7.3.2' and not r['draft'] and not r['prerelease']
+          PY
+      - name: Install existing Firebase messaging client
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tk-fcm"
+          "$RUNNER_TEMP/tk-fcm/bin/python" -m pip install --disable-pip-version-check --quiet 'google-auth[requests]==2.40.3' 'requests==2.32.4'
+      - name: Validate latest stable release and send existing update notification
+        env:
+          FCM_SERVICE_ACCOUNT: ${{ secrets.FCM_SERVICE_ACCOUNT }}
+          GH_TOKEN: ${{ github.token }}
+          FCM_PROJECT: tk-rehber
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/tk-fcm/bin/python" - <<'PY'
+          import json, os, re, sys, time, requests
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import AuthorizedSession
+          project = os.environ['FCM_PROJECT']
+          event = {'release': json.load(open(os.environ['RUNNER_TEMP']+'/published-release.json', encoding='utf-8'))}
+          repo = os.environ['GITHUB_REPOSITORY']
+          if repo != 'harbinet-ops/TK-Rehber':
+              sys.exit('Incorrect repository')
+          topics = []
+          if False:
+              if str(event.get('inputs', {}).get('test_deneme')).lower() != 'true':
+                  sys.exit('No test requested.')
+              topics = [('tk_rehber_deneme_updates', {'kind': 'test'})]
+          else:
+              release = event.get('release', {})
+              tag = release.get('tag_name', '')
+              if release.get('draft') or release.get('prerelease'):
+                  print('Draft/pre-release: no notification.')
+                  sys.exit(0)
+              if not re.fullmatch(r'v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}', tag):
+                  sys.exit('Release tag must be lowercase v followed by the version.')
+              api = f'https://api.github.com/repos/{repo}/releases/latest'
+              for attempt in range(5):
+                  latest_response = requests.get(api, headers={
+                      'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                      'Accept': 'application/vnd.github+json',
+                      'X-GitHub-Api-Version': '2022-11-28'}, timeout=15)
+                  latest_response.raise_for_status()
+                  latest = latest_response.json()
+                  if latest.get('id') == release.get('id'):
+                      break
+                  time.sleep(4)
+              else:
+                  print('Not the latest stable release: no notification.')
+                  sys.exit(0)
+              assets = {a['name']: a for a in latest.get('assets', []) if a.get('state') == 'uploaded'}
+              m = assets.get('update.json')
+              if not m or not 0 < m['size'] <= 32768:
+                  sys.exit('Valid update.json not present in release.')
+              expected_url = f'https://github.com/{repo}/releases/download/{tag}/update.json'
+              if m.get('browser_download_url') != expected_url:
+                  sys.exit('Unexpected manifest URL.')
+              response = requests.get(expected_url, timeout=20)
+              response.raise_for_status()
+              if len(response.content) != m['size'] or len(response.content) > 32768:
+                  sys.exit('Manifest size mismatch.')
+              manifest = response.json()
+              version = manifest.get('version')
+              code = manifest.get('version_code')
+              if manifest.get('schema') != 1 or version != tag[1:] or type(code) is not int or not 1 <= code <= 2147483647:
+                  sys.exit('Manifest does not match this release.')
+              for variant, suffix, topic in [('main', '', 'tk_rehber_updates'), ('deneme', '_Deneme', 'tk_rehber_deneme_updates')]:
+                  name = f'TKRehber_{version}{suffix}.apk'
+                  asset, entry = assets.get(name), manifest.get(variant)
+                  if not asset or not isinstance(entry, dict):
+                      if variant == 'main':
+                          sys.exit('Main APK or manifest entry missing.')
+                      print('Deneme APK absent; no Deneme notification.')
+                      continue
+                  size, sha = entry.get('size'), entry.get('sha256')
+                  if type(size) is not int or not 1 <= size <= 80*1024*1024 or size != asset.get('size') or not re.fullmatch(r'[0-9a-fA-F]{64}', str(sha)):
+                      sys.exit(f'{name}: size/hash metadata mismatch.')
+                  if asset.get('digest') and asset['digest'].lower() != 'sha256:' + sha.lower():
+                      sys.exit(f'{name}: published SHA-256 does not match.')
+                  if asset.get('browser_download_url') != f'https://github.com/{repo}/releases/download/{tag}/{name}':
+                      sys.exit(f'{name}: unexpected asset URL.')
+                  topics.append((topic, {'kind':'release', 'version':version, 'version_code':str(code)}))
+          raw = os.environ.get('FCM_SERVICE_ACCOUNT', '')
+          if not raw:
+              sys.exit('Add the FCM_SERVICE_ACCOUNT GitHub Actions repository secret first.')
+          info = json.loads(raw)
+          if info.get('type') != 'service_account' or info.get('project_id') != project:
+              sys.exit('Wrong Firebase service account.')
+          credentials = service_account.Credentials.from_service_account_info(
+              info, scopes=['https://www.googleapis.com/auth/firebase.messaging'])
+          session = AuthorizedSession(credentials)
+          for topic, data in topics:
+              payload = {'message': {'topic':topic, 'data':dict(data, target=topic),
+                         'android':{'priority':'HIGH', 'ttl':'86400s'}}}
+              result = session.post(f'https://fcm.googleapis.com/v1/projects/{project}/messages:send', json=payload, timeout=30)
+              if not result.ok:
+                  print(f'Firebase rejected {topic}: HTTP {result.status_code}')
+                  result.raise_for_status()
+              print('Firebase accepted message for', topic)
+          PY
+
