@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": "7.3.3",
+  "version_code": 144,
+  "notes": "Çift SIM aramalarında hat seçimi düzeltildi. Kişisel SIM tercihleri ve mevcut özellikler korundu.",
+  "main": {
+    "size": 30977232,
+    "sha256": "e357c0234ca1ff00b6f106bf29d96fdd337c73c172a8f08797201363714dc18c"
+  },
+  "packageName": "com.example.tkrehber",
+  "versionName": "7.3.3",
+  "versionCode": 144,
+  "apkUrl": "https://github.com/harbinet-ops/TK-Rehber/releases/download/v7.3.3/TKRehber_7.3.3.apk",
+  "sizeBytes": 30977232,
+  "sha256": "e357c0234ca1ff00b6f106bf29d96fdd337c73c172a8f08797201363714dc18c",
+  "signingCertificateSha256": "dc5438089cdda9b1fa09d744c66b51761c11449bb493b0966ec7bd8a27e41c5a",
+  "minSdk": 26
+}
